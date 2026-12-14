@@ -26,20 +26,32 @@ function cfgOverrides() {
   return o;
 }
 
-const PAPI = 'https://img.pipiwangcom.com';
+// 主站 API 域名: 根域优先, img 兜底 (2026-12-14 域名迁移兼容)
+const PAPIS = ['https://pipiwangcom.com', 'https://img.pipiwangcom.com'];
 const PUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const hex = n => Array.from({ length: n }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');
 
-async function papi(token, path, method = 'GET', body) {
-  const r = await fetch(PAPI + path, {
-    method,
-    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': PUA },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const text = await r.text();
+async function papi(token, path, method = 'GET', body, _i = 0) {
+  const base = PAPIS[_i % PAPIS.length];
+  let r, text = '';
+  try {
+    r = await fetch(base + path, {
+      method,
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'User-Agent': PUA },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    text = await r.text();
+  } catch (e) {
+    if (_i + 1 < PAPIS.length) return papi(token, path, method, body, _i + 1);
+    return { status: 0, json: null, text: String(e.message || e) };
+  }
+  // 404/5xx 且还有备用域名时切换重试 (签到/draw 有幂等键, 安全)
+  if ((r.status === 404 || r.status >= 500) && _i + 1 < PAPIS.length) {
+    return papi(token, path, method, body, _i + 1);
+  }
   let json = null;
   try { json = JSON.parse(text); } catch { }
-  return { status: r.status, json, text };
+  return { status: r.status, json, text, base };
 }
 
 async function dailyTasks(token) {
@@ -283,7 +295,21 @@ async function main() {
   await inject('boot');
   await sleep(5000);
 
-  const ptoken = (state?.origins?.find(o => o.origin.includes('img'))?.localStorage || []).find(i => i.name === 'pipi_pc_token')?.value || '';
+  // 令牌查找兼容主站域名迁移: img.pipiwangcom.com -> pipiwangcom.com (2026-12-14)
+  // 遍历所有 origin 找 pipi_pc_token, 优先根域, 兼容旧 img; 不再写死 includes('img')
+  const findParentToken = () => {
+    const origins = state?.origins || [];
+    const pick = o => (o?.localStorage || []).find(i => i.name === 'pipi_pc_token')?.value || '';
+    const root = origins.find(o => /^https:\/\/pipiwangcom\.com\/?$/.test(o.origin));
+    let tok = pick(root);
+    if (tok) { log('token from root origin'); return tok; }
+    const img = origins.find(o => o.origin.includes('img.pipiwangcom.com'));
+    tok = pick(img);
+    if (tok) { log('token from img origin (legacy)'); return tok; }
+    for (const o of origins) { tok = pick(o); if (tok) { log('token from ' + o.origin); return tok; } }
+    return '';
+  };
+  const ptoken = findParentToken();
   if (ptoken) await dailyTasks(ptoken);
   else log('no parent token, skip tasks');
 
