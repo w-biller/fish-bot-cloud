@@ -474,6 +474,7 @@ async function main() {
   }
 
   await browser.close();
+  if (summary && summary.bagStuck) { log('done, bag stuck (manual action needed)'); process.exit(3); }
   if (!loginOk) { log('done, login lost'); process.exit(2); }
   log('done');
 }
